@@ -3,8 +3,8 @@
 Hotcues automáticos a partir da análise do rekordbox (grade, frases PSSI, voz PVDI).
 
 A, B e C seguem o sistema do usuário; D-H vêm do djcues:
-    A início (primeiro downbeat)   B entrada da voz, no começo da frase
-    C saída, N compassos antes do fim, no começo da frase
+    A início (primeiro downbeat)   B entrada: A + 8 compassos (hiphop) / 32 (house)
+    C saída: começo de frase perto de 28 (hiphop) / 56 (house) compassos do fim
     D Drop  E Breakdown  F Special  G Outro  H Loop Out   (djcues)
 
 Roda com o venv do djcues (~/web/tmp/djcues), que traz o pyrekordbox >= 0.4.4:
@@ -34,9 +34,8 @@ from djcues.constants import CUE_SYSTEM_BY_PAD
 from djcues.db import get_db, load_track
 from djcues.strategy import CueStrategy
 
-FRAME_MS = 1024 / 22050 * 1000  # PVDI
-# por gênero: tamanho da frase em compassos, e a quantos compassos do fim fica o C
-GENRES = {"hiphop": {"phrase": 4, "exit": 28}, "house": {"phrase": 8, "exit": 56}}
+# por gênero: B = A + intro compassos; C = frase mais perto de `exit` compassos do fim
+GENRES = {"hiphop": {"intro": 8, "exit": 28}, "house": {"intro": 32, "exit": 56}}
 HIPHOP_ROOT = "67134214"
 HOUSE_FOLDERS = {"House", "Tech House", "Afro House", "Afrohouse"}
 # A, B, C: as cores que o usuário já usa
@@ -54,39 +53,16 @@ def downbeats(db, content) -> list[float]:
     return []
 
 
-def vocal_onset(vt) -> float | None:
-    """Início da primeira região de voz forte com >= 2 s (mesma regra do djcues)."""
-    if not vt:
-        return None
-    need, i = int(2000 / FRAME_MS), 0
-    while i < len(vt):
-        if vt[i] >= 3:
-            s = i
-            while i < len(vt) and vt[i] > 0:
-                i += 1
-            if i - s >= need:
-                return s * FRAME_MS
-        else:
-            i += 1
-    return None
-
-
-def user_abc(bars: list[float], vt, duration_ms: float, genre: str) -> dict[str, float]:
-    g, out = GENRES[genre], {}
-    if not bars:
-        return out
-    out["A"] = bars[0]
-    bar_ms = (bars[-1] - bars[0]) / max(len(bars) - 1, 1)
-    p = g["phrase"]
-    v = vocal_onset(vt)
-    if v is not None:
-        # primeira frase que começa no máximo 1 compasso depois da voz (anacruse)
-        k = next((k for k in range(p, len(bars), p) if bars[k] >= v - bar_ms), None)
-        if k is not None:
-            out["B"] = bars[k]
-    # C: começo de frase mais perto de `exit` compassos do fim
+def user_abc(bars: list[float], duration_ms: float, genre: str) -> dict[str, float]:
+    """Regras medidas nos cues à mão (ver --eval). A voz (PVDI) não entra: falta em ~80% das faixas."""
+    g = GENRES[genre]
+    if len(bars) <= g["intro"]:
+        return {}
+    bar_ms = (bars[-1] - bars[0]) / (len(bars) - 1)
+    out = {"A": bars[0], "B": bars[g["intro"]]}
+    # C: começo de frase (8 compassos a partir do A) mais perto de `exit` compassos do fim
     target = duration_ms - g["exit"] * bar_ms
-    cands = [bars[k] for k in range(0, len(bars), p)]
+    cands = [bars[k] for k in range(g["intro"] + 8, len(bars), 8)]
     if cands:
         out["C"] = min(cands, key=lambda t: abs(t - target))
     return out
@@ -94,7 +70,7 @@ def user_abc(bars: list[float], vt, duration_ms: float, genre: str) -> dict[str,
 
 def propose(db, content, genre: str, strategy: CueStrategy) -> dict[str, float]:
     t = load_track(content)
-    pos = user_abc(downbeats(db, content), t.vocal_track, t.duration_ms, genre)
+    pos = user_abc(downbeats(db, content), t.duration_ms, genre)
     dj = {k: c.position_ms for c in strategy.propose(t).hot_cues
           for k, s in CUE_SYSTEM_BY_PAD.items() if s.kind == c.kind}
     pos.update({p: dj[p] for p in DJCUES_PADS if p in dj})
@@ -137,7 +113,7 @@ def evaluate() -> int:
                 continue
             try:
                 t = load_track(c)
-                pred = user_abc(downbeats(db, c), t.vocal_track, t.duration_ms, genre)
+                pred = user_abc(downbeats(db, c), t.duration_ms, genre)
             except Exception:
                 skipped += 1
                 continue
@@ -183,11 +159,10 @@ def apply(db, content, pos: dict[str, float]) -> int:
 
 def selftest() -> int:
     bars = [i * 2000.0 for i in range(100)]  # 120 BPM, compasso de 2 s
-    vt = [0] * int(33000 / FRAME_MS) + [4] * 100  # voz entra em ~33 s
-    r = user_abc(bars, vt, 200000, "hiphop")
-    assert r["A"] == 0 and r["B"] == 32000, r  # compasso 16 (frase de 4), 1 compasso de folga
-    assert r["C"] == 144000, r  # 200 s - 28 compassos = 144 s, compasso 72 (múltiplo de 4)
-    assert user_abc(bars, None, 200000, "house").keys() == {"A", "C"}
+    r = user_abc(bars, 200000, "hiphop")
+    # B no compasso 8; C: 200 s - 28 compassos = 144 s -> compasso 72, frase de 8 a partir do 8
+    assert r == {"A": 0, "B": 16000, "C": 144000}, r
+    assert user_abc(bars[:20], 40000, "house") == {}
     print("selftest ok")
     return 0
 
@@ -236,7 +211,8 @@ def main() -> int:
         return 1
     src = os.path.join(str(db.db_directory), "master.db")
     bak = f"/Volumes/KBOOZHD/Music/_Backup-master.db-{date.today()}-pre-autocues"
-    shutil.copy2(src, bak)
+    if not os.path.exists(bak):  # várias rodadas no dia: guarda o estado de antes da primeira
+        shutil.copy2(src, bak)
     total = sum(apply(db, c, pos) for c, pos in plan)
     db.commit()
     print(f"gravados {total} cues em {len(plan)} faixas. backup: {bak}")

@@ -150,8 +150,13 @@ def collection_content_link(db: Rekordbox6Database) -> int | None:
 
 def register(db: Rekordbox6Database, path: str, content_link: int | None = None):
     """add_content() only records the file -- the tags have to be carried over
-    explicitly, or the track shows up in rekordbox with no title and no artist."""
-    content = db.add_content(path)
+    explicitly, or the track shows up in rekordbox with no title and no artist.
+
+    The path goes in as NFC. macOS hands back NFD for accented names, and
+    rekordbox looks tracks up by the NFC path: a row stored as NFD is shown in the
+    browser, but on Load rekordbox creates its own NFC twin and loads that, with
+    none of this row's cues (05/12: "É preciso dar um jeito", "Hong Kong")."""
+    content = db.add_content(unicodedata.normalize("NFC", path))
     if content_link is not None:
         content.ContentLink = content_link
     try:

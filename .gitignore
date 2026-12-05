@@ -145,3 +145,7 @@ library_*.xml
 # Local Claude settings
 .claude/settings.local.json
 .claude/project-summary.md
+# Snapshots de linhas do banco gravados pelos scripts de reparo -- dados da
+# biblioteca do usuario, nao codigo. Nunca vao para o GitHub.
+fix_*_antes.json
+fix_*_ids.txt
